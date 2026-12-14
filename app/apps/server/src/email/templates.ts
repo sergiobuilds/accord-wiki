@@ -119,7 +119,7 @@ export function invitationEmail(input: {
     `Sign in with ${input.to} (or create an account with that address) and you'll land in the vault.`,
     `This invitation expires ${expires}.`,
     ``,
-    `Don't have ${BRAND_NAME} yet? Get it at https://baalda.com and then open the link again.`,
+    `Don't have ${BRAND_NAME} yet? Get it at https://wiki.accord.is and then open the link again.`,
   ].join("\n");
   const html = layout({
     title: `Join ${esc(input.organizationName)}`,
