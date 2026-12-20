@@ -78,18 +78,23 @@ export function scoreNoteMatch(
   rawQuery: string,
   note: Pick<WikiNoteRow, "title" | "rel_path">,
 ): number {
-  const q = rawQuery.trim().toLowerCase();
+  const q = rawQuery.trim().normalize("NFC").toLowerCase();
   if (!q) return 0;
-  const stem = noteStem(note.rel_path).toLowerCase();
-  const title = (note.title ?? "").trim().toLowerCase();
-  const rel = note.rel_path.toLowerCase();
+  const qNoSpace = q.replace(/\s+/g, "");
+  const stem = noteStem(note.rel_path).normalize("NFC").toLowerCase();
+  const stemNoSpace = stem.replace(/\s+/g, "");
+  const stemBase = stem.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  const title = (note.title ?? "").trim().normalize("NFC").toLowerCase();
+  const titleNoSpace = title.replace(/\s+/g, "");
+  const rel = note.rel_path.normalize("NFC").toLowerCase();
 
-  if (stem === q) return 100;
-  if (title === q) return 90;
-  if (stem.startsWith(q)) return 75;
-  if (title.startsWith(q)) return 65;
-  if (stem.includes(q)) return 50;
-  if (title.includes(q)) return 40;
+  if (stem === q || stemNoSpace === qNoSpace) return 100;
+  if (stemBase === q) return 95;
+  if (title === q || titleNoSpace === qNoSpace) return 90;
+  if (stem.startsWith(q) || stemNoSpace.startsWith(qNoSpace)) return 75;
+  if (title.startsWith(q) || titleNoSpace.startsWith(qNoSpace)) return 65;
+  if (stem.includes(q) || stemNoSpace.includes(qNoSpace)) return 50;
+  if (title.includes(q) || titleNoSpace.includes(qNoSpace)) return 40;
   if (rel.includes(q)) return 25;
   return 0;
 }
@@ -335,22 +340,19 @@ function resolveDocLinks(
   return { outgoing, backlinks, graphNodes, graphEdges };
 }
 
-function buildVaultGraphData(notes: WikiNoteRow[], edges: WikiLinkEdge[]) {
+const MAX_VAULT_GRAPH_NODES = 80;
+
+export function buildVaultGraphData(notes: WikiNoteRow[], edges: WikiLinkEdge[], activeDocId?: string | null) {
   const byStem = new Map<string, WikiNoteRow>();
   const byDoc = new Map<string, WikiNoteRow>();
-  const nodes = notes.map((n) => {
+  for (const n of notes) {
     byDoc.set(n.doc_id, n);
     byStem.set(noteStem(n.rel_path).toLowerCase(), n);
     if (n.title?.trim()) byStem.set(n.title.trim().toLowerCase(), n);
-    return {
-      id: n.doc_id,
-      label: noteTitle(n),
-      href: `/wiki/note/${encodeURIComponent(n.org_id)}/${encodeURIComponent(n.doc_id)}`,
-      folder: n.rel_path.includes("/") ? n.rel_path.split("/")[0]! : "",
-    };
-  });
+  }
   const seen = new Set<string>();
-  const links: Array<{ source: string; target: string }> = [];
+  const allLinks: Array<{ source: string; target: string }> = [];
+  const degree = new Map<string, number>();
   for (const e of edges) {
     if (!byDoc.has(e.from_doc)) continue;
     const target = byStem.get(e.to_title.trim().toLowerCase());
@@ -358,9 +360,31 @@ function buildVaultGraphData(notes: WikiNoteRow[], edges: WikiLinkEdge[]) {
     const key = `${e.from_doc}->${target.doc_id}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    links.push({ source: e.from_doc, target: target.doc_id });
+    allLinks.push({ source: e.from_doc, target: target.doc_id });
+    degree.set(e.from_doc, (degree.get(e.from_doc) ?? 0) + 1);
+    degree.set(target.doc_id, (degree.get(target.doc_id) ?? 0) + 1);
   }
-  return { nodes, links };
+
+  let picked = notes;
+  if (notes.length > MAX_VAULT_GRAPH_NODES) {
+    picked = [...notes]
+      .sort((a, b) => {
+        if (a.doc_id === activeDocId) return -1;
+        if (b.doc_id === activeDocId) return 1;
+        return (degree.get(b.doc_id) ?? 0) - (degree.get(a.doc_id) ?? 0) || a.rel_path.localeCompare(b.rel_path);
+      })
+      .slice(0, MAX_VAULT_GRAPH_NODES);
+  }
+  const pickedIds = new Set(picked.map((n) => n.doc_id));
+  const nodes = picked.map((n) => ({
+    id: n.doc_id,
+    label: noteTitle(n),
+    href: `/wiki/note/${encodeURIComponent(n.org_id)}/${encodeURIComponent(n.doc_id)}`,
+    folder: n.rel_path.includes("/") ? n.rel_path.split("/")[0]! : "",
+    center: n.doc_id === activeDocId,
+  }));
+  const links = allLinks.filter((l) => pickedIds.has(l.source) && pickedIds.has(l.target));
+  return { nodes, links, totalNodes: notes.length, totalLinks: allLinks.length };
 }
 
 const OBSIDIAN_CSS = `
@@ -425,6 +449,8 @@ const OBSIDIAN_CSS = `
   .side-head { height: 40px; display: flex; align-items: center; justify-content: space-between; padding: 0 12px;
                border-bottom: 1px solid var(--border); flex: none; }
   .vault-title { font-size: 12.5px; font-weight: 700; letter-spacing: 0.02em; color: var(--text); display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .vault-select { flex: 1; min-width: 0; margin-right: 6px; height: 26px; border-radius: 5px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text); font-size: 12px; font-weight: 600; padding: 0 6px; outline: none; cursor: pointer; }
+  .vault-select:focus { border-color: var(--accent); }
   .vault-count { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
   .tree-filter-wrap { padding: 8px 10px 6px; flex: none; }
   .tree-filter { width: 100%; height: 28px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-input);
@@ -558,9 +584,18 @@ const OBSIDIAN_CSS = `
   }
 `;
 
+export interface VaultSummary {
+  orgId: string;
+  orgSlug?: string;
+  vaultName: string;
+  count: number;
+}
+
 export interface ObsidianShellInput {
   pageTitle: string;
   vaultName: string;
+  currentOrgId?: string;
+  vaults?: VaultSummary[];
   userEmail: string;
   notes: WikiNoteRow[];
   activeNote: WikiNoteRow | null;
@@ -576,7 +611,16 @@ export function renderObsidianShell(opts: ObsidianShellInput): string {
   const openPaths = opts.activeNote ? ancestorFolders(opts.activeNote.rel_path) : new Set<string>();
   const treeHtml = renderTreeHtml(tree.children, opts.activeNote?.doc_id ?? null, openPaths);
   const links = resolveDocLinks(opts.notes, opts.edges, opts.activeNote);
-  const vaultGraph = buildVaultGraphData(opts.notes, opts.edges);
+  const vaultGraph = buildVaultGraphData(opts.notes, opts.edges, opts.activeNote?.doc_id ?? null);
+  const vaultSwitcher =
+    opts.vaults && opts.vaults.length > 1
+      ? `<select class="vault-select" id="vault-select" aria-label="볼트 선택">${opts.vaults
+          .map(
+            (v) =>
+              `<option value="${esc(v.orgId)}"${v.orgId === (opts.currentOrgId ?? opts.activeNote?.org_id) ? " selected" : ""}>${esc(v.vaultName)} (${v.count})</option>`,
+          )
+          .join("")}</select>`
+      : `<div class="vault-title"><span>◈</span><span>${esc(opts.vaultName)}</span></div>`;
 
   const outlineItems = opts.rawMarkdown ? extractOutline(extractFrontmatter(opts.rawMarkdown).body) : [];
   const outlineHtml = outlineItems.length
@@ -630,7 +674,7 @@ ${OBSIDIAN_CSS}</style>
 
   <aside class="side-left" aria-label="파일 탐색기">
     <div class="side-head">
-      <div class="vault-title"><span>◈</span><span>${esc(opts.vaultName)}</span></div>
+      ${vaultSwitcher}
       <span class="vault-count">${opts.notes.length}</span>
     </div>
     <div class="tree-filter-wrap">
@@ -691,7 +735,7 @@ ${OBSIDIAN_CSS}</style>
 <div class="overlay" id="graph-overlay" role="dialog" aria-modal="true" aria-label="전체 그래프">
   <div class="graph-modal">
     <div class="graph-modal-head">
-      <span>전체 볼트 그래프 · ${esc(opts.vaultName)} (${vaultGraph.nodes.length}개 노트, ${vaultGraph.links.length}개 연결)</span>
+      <span>전체 볼트 그래프 · ${esc(opts.vaultName)} (${vaultGraph.nodes.length < vaultGraph.totalNodes ? `상위 ${vaultGraph.nodes.length}/${vaultGraph.totalNodes}개 노트` : `${vaultGraph.totalNodes}개 노트`}, ${vaultGraph.links.length}개 연결)</span>
       <button type="button" class="btn" id="btn-close-graph">닫기 (Esc)</button>
     </div>
     <svg id="vault-graph" viewBox="0 0 900 580"></svg>
@@ -746,6 +790,12 @@ ${OBSIDIAN_CSS}</style>
     try { await fetch('/api/auth/sign-out', { method: 'POST' }); } catch {}
     location.href = '/wiki/login';
   });
+  const vaultSel = document.getElementById('vault-select');
+  if (vaultSel) {
+    vaultSel.addEventListener('change', () => {
+      location.href = '/wiki?org=' + encodeURIComponent(vaultSel.value);
+    });
+  }
 
   // SVG graph renderer
   function renderRadialGraph(svg, nodes, edges, w, h, centerId) {
@@ -1087,6 +1137,32 @@ async function listReadableNotes(userId: string, orgFilter?: string): Promise<Wi
   return out;
 }
 
+async function listVaultSummaries(userId: string): Promise<VaultSummary[]> {
+  const { rows } = await pool.query<{ org_id: string; org_slug: string; vault_id: string; vault_name: string }>(
+    `SELECT o.id AS org_id, o.slug AS org_slug, v.id AS vault_id, v.name AS vault_name
+       FROM vaults v
+       JOIN organization o ON o.id = v.organization_id
+       JOIN member m ON m."organizationId" = o.id AND m."userId" = $1
+      ORDER BY (o.slug = 'accord-wiki') DESC, o.name, v.name`,
+    [userId],
+  );
+  const out: VaultSummary[] = [];
+  for (const r of rows) {
+    const whole = await readsWholeVault(pool, userId, r.vault_id);
+    if (whole) {
+      const cnt = await pool.query<{ c: string }>(
+        `SELECT count(*)::text AS c FROM notes WHERE vault_id = $1 AND deleted_at IS NULL`,
+        [r.vault_id],
+      );
+      out.push({ orgId: r.org_id, orgSlug: r.org_slug, vaultName: r.vault_name, count: Number(cnt.rows[0]?.c ?? 0) });
+    } else {
+      const readable = await listReadableDocsInVault(userId, r.vault_id, pool);
+      out.push({ orgId: r.org_id, orgSlug: r.org_slug, vaultName: r.vault_name, count: readable.size });
+    }
+  }
+  return out;
+}
+
 async function listVaultEdges(vaultIds: string[]): Promise<WikiLinkEdge[]> {
   if (!vaultIds.length) return [];
   const { rows } = await pool.query<WikiLinkEdge>(
@@ -1111,16 +1187,29 @@ export function createWikiWebRoutes(deps: { docWriter: DocWriter }): Hono {
     if (!session) return redirectToLogin(c, "/wiki");
     c.header("Cache-Control", "no-store");
 
-    const notes = await listReadableNotes(session.userId);
+    const vaults = await listVaultSummaries(session.userId);
+    const reqOrg = (c.req.query("org") ?? "").trim();
+    const chosenOrg =
+      vaults.find((v) => reqOrg && v.orgId === reqOrg)?.orgId ??
+      vaults.find((v) => v.orgSlug === "accord-wiki")?.orgId ??
+      vaults[0]?.orgId;
+
+    const notes = chosenOrg ? await listReadableNotes(session.userId, chosenOrg) : [];
     if (notes.length > 0) {
-      const welcome = notes.find((n) => noteStem(n.rel_path).toLowerCase() === "welcome") ?? notes[0]!;
-      return c.redirect(`/wiki/note/${encodeURIComponent(welcome.org_id)}/${encodeURIComponent(welcome.doc_id)}`, 302);
+      const pick =
+        notes.find((n) => noteStem(n.rel_path).toLowerCase() === "core context") ??
+        notes.find((n) => noteStem(n.rel_path).toLowerCase() === "index") ??
+        notes.find((n) => noteStem(n.rel_path).toLowerCase() === "welcome") ??
+        notes[0]!;
+      return c.redirect(`/wiki/note/${encodeURIComponent(pick.org_id)}/${encodeURIComponent(pick.doc_id)}`, 302);
     }
 
     return c.html(
       renderObsidianShell({
         pageTitle: "위키",
-        vaultName: BRAND_NAME,
+        vaultName: vaults.find((v) => v.orgId === chosenOrg)?.vaultName ?? BRAND_NAME,
+        currentOrgId: chosenOrg,
+        vaults,
         userEmail: session.email,
         notes: [],
         activeNote: null,
@@ -1142,7 +1231,10 @@ export function createWikiWebRoutes(deps: { docWriter: DocWriter }): Hono {
     if (!q) return c.redirect("/wiki", 302);
 
     const orgFilter = org && ID_RE.test(org) ? org : undefined;
-    const notes = await listReadableNotes(session.userId, orgFilter);
+    const [notes, vaults] = await Promise.all([
+      listReadableNotes(session.userId, orgFilter),
+      listVaultSummaries(session.userId),
+    ]);
     const vaultIds = [...new Set(notes.map((n) => n.vault_id))];
     const edges = await listVaultEdges(vaultIds);
 
@@ -1162,6 +1254,8 @@ export function createWikiWebRoutes(deps: { docWriter: DocWriter }): Hono {
         renderObsidianShell({
           pageTitle: `검색: ${q}`,
           vaultName,
+          currentOrgId: orgFilter,
+          vaults,
           userEmail: session.email,
           notes,
           activeNote: null,
@@ -1183,6 +1277,8 @@ export function createWikiWebRoutes(deps: { docWriter: DocWriter }): Hono {
       renderObsidianShell({
         pageTitle: `검색: ${q}`,
         vaultName,
+        currentOrgId: orgFilter,
+        vaults,
         userEmail: session.email,
         notes,
         activeNote: null,
@@ -1206,7 +1302,10 @@ export function createWikiWebRoutes(deps: { docWriter: DocWriter }): Hono {
     const role = await orgRole(orgId, session.userId, pool);
     if (!role) return c.text("Forbidden", 403);
 
-    const vaultNotes = await listReadableNotes(session.userId, orgId);
+    const [vaultNotes, vaults] = await Promise.all([
+      listReadableNotes(session.userId, orgId),
+      listVaultSummaries(session.userId),
+    ]);
     const active = vaultNotes.find((n) => n.doc_id === docId);
     if (!active) return c.text("Not found", 404);
 
@@ -1221,6 +1320,8 @@ export function createWikiWebRoutes(deps: { docWriter: DocWriter }): Hono {
         renderObsidianShell({
           pageTitle: noteTitle(active),
           vaultName: active.vault_name,
+          currentOrgId: active.org_id,
+          vaults,
           userEmail: session.email,
           notes: vaultNotes,
           activeNote: active,
@@ -1238,6 +1339,8 @@ export function createWikiWebRoutes(deps: { docWriter: DocWriter }): Hono {
       renderObsidianShell({
         pageTitle: noteTitle(active),
         vaultName: active.vault_name,
+        currentOrgId: active.org_id,
+        vaults,
         userEmail: session.email,
         notes: vaultNotes,
         activeNote: active,

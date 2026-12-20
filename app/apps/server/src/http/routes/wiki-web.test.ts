@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildFolderTree,
+  buildVaultGraphData,
   extractFrontmatter,
   extractOutline,
   injectHeadingIds,
@@ -79,5 +80,30 @@ describe("wiki-web helpers", () => {
     });
     const tree = buildFolderTree([mk("1", "Welcome.md"), mk("2", "Concepts/Notes.md")]);
     expect(tree.children.map((c) => `${c.kind}:${c.name}`)).toEqual(["folder:Concepts", "file:Welcome"]);
+  });
+
+  it("matches Korean names ignoring whitespace and parenthetical suffixes", () => {
+    expect(scoreNoteMatch("정동회계법인", { title: null, rel_path: "22. Entities/정동 회계법인.md" })).toBe(100);
+    expect(scoreNoteMatch("김대리", { title: null, rel_path: "22. Entities/김대리 (정동).md" })).toBe(95);
+  });
+
+  it("caps global vault graph at 80 nodes while preserving the active node", () => {
+    const notes: WikiNoteRow[] = Array.from({ length: 120 }, (_, i) => ({
+      id: `n${i}`,
+      doc_id: `n${i}`,
+      vault_id: "v1",
+      vault_name: "Accord Wiki",
+      org_id: "o1",
+      org_name: "Accord Wiki",
+      title: `Note ${i}`,
+      rel_path: `Note ${i}.md`,
+      updated_at: "2026-12-20T00:00:00Z",
+      encrypted: false,
+    }));
+    const edges = [{ from_doc: "n0", to_title: "Note 1" }];
+    const g = buildVaultGraphData(notes, edges, "n119");
+    expect(g.nodes).toHaveLength(80);
+    expect(g.totalNodes).toBe(120);
+    expect(g.nodes.some((n) => n.id === "n119")).toBe(true);
   });
 });
