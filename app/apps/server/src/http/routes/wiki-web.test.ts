@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { linkifyWikiHtml, safeNextPath, scoreNoteMatch } from "./wiki-web.js";
+import {
+  buildFolderTree,
+  extractFrontmatter,
+  extractOutline,
+  injectHeadingIds,
+  linkifyWikiHtml,
+  safeNextPath,
+  scoreNoteMatch,
+  type WikiNoteRow,
+} from "./wiki-web.js";
 
 describe("wiki-web helpers", () => {
   it("keeps login redirects strictly inside /wiki", () => {
@@ -22,9 +31,53 @@ describe("wiki-web helpers", () => {
   });
 
   it("turns inert wikilink spans into clickable /wiki/find links", () => {
-    const out = linkifyWikiHtml('<p>참고: <span class="wikilink">김대리</span> 및 <span class="wikilink">A&#38;B|별칭</span></p>', "org1");
+    const out = linkifyWikiHtml(
+      '<p>참고: <span class="wikilink">김대리</span> 및 <span class="wikilink">A&#38;B|별칭</span></p>',
+      "org1",
+    );
     expect(out).toBe(
       '<p>참고: <a class="wikilink" href="/wiki/find?q=%EA%B9%80%EB%8C%80%EB%A6%AC&org=org1">김대리</a> 및 <a class="wikilink" href="/wiki/find?q=A%26B&org=org1">A&#38;B|별칭</a></p>',
     );
+  });
+
+  it("parses frontmatter properties and strips them from body", () => {
+    const md = `---\ntitle: 김대리\nrole: "회계팀"\ntags: [업무, 정산]\n---\n\n# 본문\n내용입니다.`;
+    const { props, body } = extractFrontmatter(md);
+    expect(props).toEqual([
+      { key: "title", value: "김대리" },
+      { key: "role", value: "회계팀" },
+      { key: "tags", value: "[업무, 정산]" },
+    ]);
+    expect(body.trim()).toBe("# 본문\n내용입니다.");
+  });
+
+  it("extracts headings outside code fences and injects matching ids", () => {
+    const md = "# 개요\n```md\n# 주석\n```\n## 상세\n## 상세\n";
+    const outline = extractOutline(md);
+    expect(outline).toEqual([
+      { level: 1, text: "개요", id: "개요" },
+      { level: 2, text: "상세", id: "상세" },
+      { level: 2, text: "상세", id: "상세-1" },
+    ]);
+    expect(injectHeadingIds("<h1>개요</h1><h2>상세</h2><h2>상세</h2>", outline)).toBe(
+      '<h1 id="개요">개요</h1><h2 id="상세">상세</h2><h2 id="상세-1">상세</h2>',
+    );
+  });
+
+  it("builds a folder-first nested tree from rel_path", () => {
+    const mk = (id: string, rel_path: string): WikiNoteRow => ({
+      id,
+      doc_id: id,
+      vault_id: "v1",
+      vault_name: "OUROLABS",
+      org_id: "o1",
+      org_name: "OUROLABS",
+      title: null,
+      rel_path,
+      updated_at: "2026-12-20T00:00:00Z",
+      encrypted: false,
+    });
+    const tree = buildFolderTree([mk("1", "Welcome.md"), mk("2", "Concepts/Notes.md")]);
+    expect(tree.children.map((c) => `${c.kind}:${c.name}`)).toEqual(["folder:Concepts", "file:Welcome"]);
   });
 });
