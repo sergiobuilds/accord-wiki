@@ -42,6 +42,7 @@ import { passwordResetRoutes } from "./routes/password-reset.js";
 import { openLinkRoutes, publicBaseUrl } from "./routes/open-link.js";
 import { esc } from "./pages.js";
 import { createPublicPageRoutes, publicLinkApiRoutes } from "./routes/public-links.js";
+import { createWikiWebRoutes } from "./routes/wiki-web.js";
 import { ACCESS_BOARD_FEATURE } from "../permissions/access-board.js";
 import { blobRoutes, EMPTY_FILES_FEATURE, FILES_WITH_BYTES_FEATURE, setBlobRegistryNotifier } from "./routes/blobs.js";
 import { setAttachmentCleanupNotifier } from "../blobs/attachment-cleanup.js";
@@ -207,8 +208,8 @@ export function landingPage(selfHostedUrl: string | null): string {
   const brand = esc(BRAND_NAME);
   const main = selfHostedUrl
     ? `<h1>This is a self-hosted ${brand} server</h1>
-  <p>There is no web app here. Notes are written in the ${brand} desktop app, which syncs through this server.</p>
-  <a class="button" href="${esc(selfHostedUrl)}/open/connect">Connect ${brand} to this server</a>
+  <p>Browse notes in your browser or edit in the ${brand} desktop app, synced through this server.</p>
+  <p><a class="button" href="/wiki">Open Web Wiki</a> <a class="button ghost" href="${esc(selfHostedUrl)}/open/connect">Connect Desktop App</a></p>
   <p>Or connect by hand: install ${brand}, choose <strong>Your own server</strong> when it opens
      (or later in <strong>Account Settings → Connection</strong>), and enter <code>${esc(selfHostedUrl)}</code>.</p>
   <p><a class="plain" href="https://baalda.com" rel="noopener">Get ${brand}</a></p>`
@@ -229,9 +230,10 @@ export function landingPage(selfHostedUrl: string | null): string {
   h1 { font-size: 1.2rem; font-weight: 600; }
   p { color: #6b6b66; max-width: 34rem; margin-left: auto; margin-right: auto; }
   code { background: #eceae4; border-radius: 6px; padding: 0.1rem 0.35rem; }
-  a.button { display: inline-block; margin: 0.5rem 0 1rem; padding: 0.6rem 1.4rem;
+  a.button { display: inline-block; margin: 0.4rem 0.25rem 0.8rem; padding: 0.6rem 1.4rem;
              border-radius: 999px; background: #2a2a28; color: #fff;
              text-decoration: none; font-weight: 600; }
+  a.button.ghost { background: transparent; color: #2a2a28; border: 1px solid #d4d1c9; }
   a.plain { color: #6b6b66; }
 </style>
 </head>
@@ -529,6 +531,9 @@ export function createApp(given: AppDeps): Hono {
   // Public note pages: /p/<token> renders a note read-only for anyone with the
   // link. Here the URL DOES carry access — the token is the capability.
   app.route("/", createPublicPageRoutes({ docWriter: deps.docWriter }));
+
+  // Authenticated browser wiki viewer: /wiki, /wiki/login, /wiki/find, /wiki/note/:orgId/:docId
+  app.route("/", createWikiWebRoutes({ docWriter: deps.docWriter }));
 
   // Better Auth owns everything under /api/auth (web-standard Request handler).
   // Email sign-in passes the per-account failure throttle first (#237).
